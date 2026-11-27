@@ -1,0 +1,84 @@
+workflows:
+  ios-app-store:
+    name: Canal Amparo - iOS App Store
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    working_directory: "Amparo (2)/src"
+    integrations:
+      app_store_connect: CanalAmparo
+    environment:
+      groups:
+        - code-signing
+      vars:
+        BUNDLE_ID: "com.canalamparo.cartao"
+        APP_STORE_APPLE_ID: 6839730654
+        APP_VERSION: "1.0"
+        XCODE_WORKSPACE: "Amparo.xcworkspace"
+        XCODE_SCHEME: "Amparo"
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Ajustar o projeto para a App Store
+        script: |
+          set -e
+          PBX="Amparo.xcodeproj/project.pbxproj"
+          PLIST="Amparo/Info.plist"
+          ENT="Amparo/Entitlements/Entitlements.plist"
+          BUILD_NUM=${BUILD_NUMBER:-1}
+
+          # Bundle ID, versao, numero do build, somente iPhone e sem Mac Catalyst
+          perl -pi -e "s/PRODUCT_BUNDLE_IDENTIFIER = \"[^\"]*\";/PRODUCT_BUNDLE_IDENTIFIER = \"$BUNDLE_ID\";/g" "$PBX"
+          perl -pi -e "s/MARKETING_VERSION = [^;]*;/MARKETING_VERSION = $APP_VERSION;/g" "$PBX"
+          perl -pi -e "s/CURRENT_PROJECT_VERSION = [^;]*;/CURRENT_PROJECT_VERSION = $BUILD_NUM;/g" "$PBX"
+          perl -pi -e 's/TARGETED_DEVICE_FAMILY = "[^"]*";/TARGETED_DEVICE_FAMILY = 1;/g' "$PBX"
+          perl -pi -e 's/SUPPORTS_MACCATALYST = YES;/SUPPORTS_MACCATALYST = NO;/g' "$PBX"
+
+          # Firebase nao esta configurado: evita falha na abertura do app
+          perl -pi -e 's/^(\s*)Messaging\.messaging\(\)\.delegate = self/$1\/\/ Messaging.messaging().delegate = self/' Amparo/AppDelegate.swift
+
+          # Entitlements minimos (sem push e sem associated domains, que exigem configuracoes extras)
+          cat > "$ENT" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict/>
+          </plist>
+          EOF
+
+          # Info.plist: textos de permissao em portugues e capacidades corretas
+          PB=/usr/libexec/PlistBuddy
+          $PB -c "Set :NSCameraUsageDescription 'O Canal Amparo usa a câmera somente quando você decide enviar uma foto ou vídeo.'" "$PLIST"
+          $PB -c "Set :NSMicrophoneUsageDescription 'O Canal Amparo usa o microfone somente quando você decide gravar um áudio ou vídeo.'" "$PLIST"
+          $PB -c "Set :NSLocationWhenInUseUsageDescription 'O Canal Amparo usa sua localização somente quando você decide compartilhá-la em um atendimento.'" "$PLIST"
+          $PB -c "Delete :UIRequiredDeviceCapabilities" "$PLIST" || true
+          $PB -c "Add :UIRequiredDeviceCapabilities array" "$PLIST"
+          $PB -c "Add :UIRequiredDeviceCapabilities:0 string arm64" "$PLIST"
+          $PB -c "Delete :UIBackgroundModes" "$PLIST" || true
+          $PB -c "Delete :BGTaskSchedulerPermittedIdentifiers" "$PLIST" || true
+
+          echo "Resumo dos ajustes:"
+          grep -E "PRODUCT_BUNDLE_IDENTIFIER|MARKETING_VERSION|CURRENT_PROJECT_VERSION|TARGETED_DEVICE_FAMILY|SUPPORTS_MACCATALYST" "$PBX" | sort | uniq
+      - name: Instalar dependencias (CocoaPods)
+        script: |
+          pod install --repo-update
+      - name: Configurar assinatura de codigo
+        script: |
+          set -e
+          keychain initialize
+          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_STORE --create
+          keychain add-certificates
+          xcode-project use-profiles
+      - name: Gerar o arquivo .ipa
+        script: |
+          xcode-project build-ipa \
+            --workspace "$XCODE_WORKSPACE" \
+            --scheme "$XCODE_SCHEME"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false
+        submit_to_app_store: false
